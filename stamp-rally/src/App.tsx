@@ -24,6 +24,9 @@ const RELAYS = [
   'wss://relay.nostr.band'
 ];
 
+// SimplePoolは1つを共有する。fetchごとに作ると接続もイベント重複排除も毎回リセットされる
+const pool = new SimplePool();
+
 const CACHE_KEY_RALLIES = 'nostr_stamprally_cached_rallies_v1';
 const CACHE_KEY_STAMPS = 'nostr_stamprally_cached_stamps_v1';
 const AUTO_REFRESH_INTERVAL_SEC = 3 * 24 * 60 * 60; // 3日以上経過で自動延命
@@ -281,7 +284,6 @@ export default function App() {
             content: JSON.stringify(cleanRally),
           };
           const signedEvent = await signEventWithAuth(eventTemplate);
-          const pool = new SimplePool();
           await Promise.any(pool.publish(RELAYS, signedEvent));
           console.log(`🔄 ラリー「${rally.title}」を自動延命しました`);
         } catch (err) {
@@ -292,9 +294,16 @@ export default function App() {
   };
 
   const fetchAllRallies = async () => {
+    // キャッシュがあれば先に表示し、リレー応答を待たせない
+    try {
+      const savedCache = localStorage.getItem(CACHE_KEY_RALLIES);
+      if (savedCache) {
+        const cached = JSON.parse(savedCache);
+        if (Array.isArray(cached) && cached.length > 0) setRallyList(cached);
+      }
+    } catch {}
     setIsLoadingRallies(true);
     try {
-      const pool = new SimplePool();
       // タイムアウトを7秒に延長して取りこぼしを防止
       const events = await new Promise<any[]>((resolve) => {
         const fetched: any[] = [];
@@ -314,7 +323,10 @@ export default function App() {
       const aliveIds = new Set<string>();
       const pubkeysToFetch: string[] = [];
 
+      const seenEventIds = new Set<string>();
       events.forEach(ev => {
+        if (seenEventIds.has(ev.id)) return; // 複数リレーからの重複は展開前に捨てる
+        seenEventIds.add(ev.id);
         try {
           const dTag = ev.tags.find((t: string[]) => t[0] === 'd');
           const isRallyDef = (dTag && dTag[1]?.startsWith('stamp_rally_def')) || ev.content.includes('"spots"');
@@ -390,7 +402,6 @@ export default function App() {
 
   const fetchProfiles = async (pubkeys: string[]) => {
     try {
-      const pool = new SimplePool();
       const events = await new Promise<any[]>((resolve) => {
         const fetched: any[] = [];
         const sub = pool.subscribeMany(
@@ -405,7 +416,12 @@ export default function App() {
       });
 
       const newProfiles: Record<string, Profile> = {};
+      const latestByPubkey = new Map<string, any>();
       events.forEach(ev => {
+        const cur = latestByPubkey.get(ev.pubkey);
+        if (!cur || ev.created_at > cur.created_at) latestByPubkey.set(ev.pubkey, ev);
+      });
+      latestByPubkey.forEach(ev => {
         try {
           newProfiles[ev.pubkey] = JSON.parse(ev.content);
         } catch (e) {}
@@ -433,8 +449,7 @@ export default function App() {
 
     const fetchAllMyStamps = async () => {
       try {
-        const pool = new SimplePool();
-        const events = await new Promise<any[]>((resolve) => {
+          const events = await new Promise<any[]>((resolve) => {
           const fetched: any[] = [];
           const sub = pool.subscribeMany(
             RELAYS,
@@ -513,7 +528,6 @@ export default function App() {
 
       const signedEvent = await signEventWithAuth(eventTemplate);
 
-      const pool = new SimplePool();
       await Promise.any(pool.publish(RELAYS, signedEvent));
 
       setAllStamps((prev) => {
@@ -580,7 +594,6 @@ export default function App() {
         content: JSON.stringify(cleanRally),
       };
       const signedEvent = await signEventWithAuth(eventTemplate);
-      const pool = new SimplePool();
       await Promise.any(pool.publish(RELAYS, signedEvent));
 
       setRelayAliveIds(prev => new Set(prev).add(rally.id));
@@ -633,7 +646,6 @@ export default function App() {
 
       const signedEvent = await signEventWithAuth(eventTemplate);
 
-      const pool = new SimplePool();
       await Promise.any(pool.publish(RELAYS, signedEvent));
 
       const savedRallyWithMeta: Rally = {
@@ -689,7 +701,6 @@ export default function App() {
 
       const signedEvent = await signEventWithAuth(eventTemplate);
 
-      const pool = new SimplePool();
       await Promise.any(pool.publish(RELAYS, signedEvent));
 
       setRallyList(prev => {
